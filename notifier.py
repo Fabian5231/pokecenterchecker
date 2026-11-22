@@ -39,7 +39,7 @@ def _telegram_on() -> bool:
 def _zentrale(message: dict) -> dict | None:
     """Meldung an die Zentrale. Gibt deren Antwort zurueck, None = nicht
     eingerichtet oder nicht erreichbar."""
-    token = os.getenv("ZENTRALE_TOKEN", "").strip()
+    token = config.ZENTRALE_TOKEN
     if not token:
         return None
     url = os.getenv("ZENTRALE_URL", "http://127.0.0.1:8088").rstrip("/")
