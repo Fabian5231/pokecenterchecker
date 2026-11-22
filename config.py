@@ -30,8 +30,11 @@ HEADLESS = _bool("HEADLESS", False)
 # Fenster aus dem sichtbaren Bereich schieben (laeuft weiter, stoert aber nicht).
 BROWSER_OFFSCREEN = _bool("BROWSER_OFFSCREEN", False)
 
-TELEGRAM_BOT_TOKEN = os.getenv("TELEGRAM_BOT_TOKEN", "").strip()
-TELEGRAM_CHAT_ID = os.getenv("TELEGRAM_CHAT_ID", "").strip()
+# Secrets aus der Umgebung nehmen statt sie dort zu lassen: sonst erbt sie der Browser
+# (Chromium laeuft mit fremden Seiten-Skripten und ohne Sandbox).
+TELEGRAM_BOT_TOKEN = os.environ.pop("TELEGRAM_BOT_TOKEN", "").strip()
+TELEGRAM_CHAT_ID = os.environ.pop("TELEGRAM_CHAT_ID", "").strip()
+ZENTRALE_TOKEN = os.environ.pop("ZENTRALE_TOKEN", "").strip()
 NOTIFY_ON = {
     x.strip().lower()
     for x in os.getenv("NOTIFY_ON", "new,restock").split(",")
