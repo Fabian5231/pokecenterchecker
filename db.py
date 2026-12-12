@@ -1,7 +1,9 @@
 """SQLite-Speicher: aktueller Produkt-Snapshot, Ereignisse und Pruef-Historie."""
+import json
 import sqlite3
+import zlib
 import threading
-from datetime import datetime, timezone
+from datetime import datetime, timezone, timedelta
 
 import config
 from config import DB_PATH
@@ -48,6 +50,10 @@ def init():
                 num_products  INTEGER,
                 num_available INTEGER,
                 note          TEXT
+            );
+            CREATE INDEX IF NOT EXISTS checks_ts ON checks(ts);
+            CREATE TABLE IF NOT EXISTS checks_archive (
+                first_id INTEGER PRIMARY KEY, last_id INTEGER, n INTEGER, data BLOB
             );
             CREATE TABLE IF NOT EXISTS settings (
                 key    TEXT PRIMARY KEY,
@@ -159,12 +165,27 @@ def add_event(ev_type: str, p: dict, ts: str):
         )
 
 
+def _archive_checks(c):
+    # One compressed batch per pass. Keep the original column names and IDs.
+    cutoff = (datetime.now(timezone.utc) - timedelta(days=90)).isoformat(timespec="seconds")
+    rows = c.execute("SELECT * FROM checks WHERE ts < ? ORDER BY ts, id LIMIT 1000",
+                     (cutoff,)).fetchall()
+    if not rows:
+        return
+    ids = [row["id"] for row in rows]
+    data = zlib.compress(json.dumps([dict(row) for row in rows], ensure_ascii=False).encode())
+    c.execute("INSERT INTO checks_archive VALUES (?,?,?,?)", (min(ids), max(ids), len(ids), data))
+    c.executemany("DELETE FROM checks WHERE id=?", [(i,) for i in ids])
+
+
 def add_check(status: str, num_products: int, num_available: int, note: str = ""):
     with _lock, _conn() as c:
-        c.execute(
+        check = c.execute(
             "INSERT INTO checks (ts, status, num_products, num_available, note) VALUES (?,?,?,?,?)",
             (now_iso(), status, num_products, num_available, note),
         )
+        if check.lastrowid % 100 == 0:
+            _archive_checks(c)
 
 
 def recent_events(limit: int = 50) -> list:
