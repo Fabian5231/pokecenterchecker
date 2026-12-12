@@ -7,6 +7,7 @@ Pruefungen aus dem Webserver werden ueber eine Warteschlange angefragt und im
 Monitor-Thread ausgefuehrt (nie direkt aus dem Web-Thread heraus).
 """
 import queue
+from concurrent.futures import Future, TimeoutError
 import threading
 import time
 from datetime import datetime, timezone
@@ -32,7 +33,10 @@ class Monitor:
         self._scraper = Scraper()
         self._thread = None
         self._stop = threading.Event()
-        self._req_q = queue.Queue()  # Anfragen fuer manuelle Sofort-Pruefungen
+        self._req_q = queue.Queue(maxsize=2)
+        self._request_lock = threading.Lock()
+        self._manual = None
+        self._wake_pending = False
         self.status = "gestartet"
         self.last_error = ""
         # Alarm-Zustand einer Stoerungsphase (Queue/Captcha/blockiert/leer):
@@ -207,19 +211,28 @@ class Monitor:
 
     # --- Von aussen (Web-Thread): sofortige Pruefung anfragen -------------
     def request_check(self, timeout: float = 150.0) -> dict:
-        resp: queue.Queue = queue.Queue(maxsize=1)
-        self._req_q.put(resp)
+        with self._request_lock:
+            if self._manual is None or self._manual.done():
+                self._manual = Future()
+                self._req_q.put_nowait(self._manual)
+            result = self._manual
         try:
-            return resp.get(timeout=timeout)
-        except queue.Empty:
-            return {"status": "pending",
-                    "note": "Pruefung wurde angestossen und laeuft noch."}
+            return result.result(timeout)
+        except TimeoutError:
+            return {"status": "pending", "note": "Pruefung wurde angestossen und laeuft noch."}
 
     def reschedule(self):
-        """Nach einer Intervall-Aenderung (oder beim Pausieren/Fortsetzen):
-        laufende Wartezeit neu berechnen, damit die Aenderung sofort greift
-        (statt erst nach Ablauf der alten, evtl. stundenlangen Wartezeit)."""
-        self._req_q.put(_RESCHEDULE)
+        with self._request_lock:
+            if not self._wake_pending:
+                self._req_q.put_nowait(_RESCHEDULE)
+                self._wake_pending = True
+
+    def _next_request(self, timeout):
+        item = self._req_q.get(timeout=timeout)
+        if item is _RESCHEDULE:
+            with self._request_lock:
+                self._wake_pending = False
+        return item
 
     # --- Pause (Monitor-Thread) ------------------------------------------
     def _wait_while_paused(self) -> bool:
@@ -239,13 +252,13 @@ class Monitor:
             try:
                 # Kurzes Timeout, damit eine Aenderung auch dann ankommt, wenn
                 # sie nicht ueber die Weboberflaeche (reschedule) kam.
-                item = self._req_q.get(timeout=30)
+                item = self._next_request(30)
             except queue.Empty:
                 continue
             if item is not None and item is not _RESCHEDULE:
                 # Manuelle Pruefung waehrend der Pause: nicht ausfuehren
                 try:
-                    item.put_nowait({
+                    item.set_result({
                         "status": "paused", "products": [],
                         "note": "Pausiert - es wird nichts geprueft.",
                     })
@@ -293,7 +306,7 @@ class Monitor:
                          - time.monotonic())
             if remaining > 0:
                 try:
-                    item = self._req_q.get(timeout=remaining)
+                    item = self._next_request(remaining)
                 except queue.Empty:
                     item = None
                 if self._stop.is_set():
@@ -306,7 +319,7 @@ class Monitor:
                     last_status = r["status"]
                     blocked_streak = blocked_streak + 1 if last_status in TROUBLE_STATUSES else 0
                     try:
-                        item.put_nowait(r)
+                        item.set_result(r)
                     except Exception:
                         pass
                     continue
@@ -329,4 +342,4 @@ class Monitor:
         self._stop.set()
         # Schleife aus dem Warten holen, damit sie nicht bis zum Ende des
         # Intervalls (u. U. Stunden) haengen bleibt.
-        self._req_q.put(_RESCHEDULE)
+        self.reschedule()
