@@ -240,8 +240,26 @@ class Scraper:
         return {"status": status, "products": [], "note": note,
                 "http_status": self._http_status}
 
+    def _park(self):
+        """Zwischen den Pruefungen eine leere Seite zeigen. Sonst rechnen die
+        Skripte der Shop-Seite bis zur naechsten Pruefung durch (gut 3 % CPU).
+        Browser, Cookies und Sitzung bleiben erhalten."""
+        try:
+            self._page.goto("about:blank", timeout=15000)
+        except Exception:
+            pass  # die naechste Pruefung startet den Browser notfalls neu
+
     def fetch(self) -> dict:
-        """Eine Pruefung durchfuehren.
+        """Eine Pruefung durchfuehren, Rueckgabe siehe _fetch."""
+        result = self._fetch()
+        # Nur nach Erfolg: Eine Warteschlange oder ein Captcha muss offen
+        # bleiben, sonst geht eine echte Queue-Position verloren.
+        if result["status"] == "ok":
+            self._park()
+        return result
+
+    def _fetch(self) -> dict:
+        """Die eigentliche Pruefung.
 
         Rueckgabe: {"status": "ok"|"queue"|"maintenance"|"blocked"|"empty"|"error",
                     "products": [...], "note": str}
